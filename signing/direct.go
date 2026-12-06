@@ -260,6 +260,21 @@ func VerifyMessage(message SignedMessage, expectedDomain, expectedPurpose, expec
 	}, nil)
 }
 
+// VerifyMessageAtIssue checks a signed message against the expected domain fields
+// and its own validity window (evaluated at the envelope's issued-at time) for
+// archival re-verification of envelopes that may now be outside their original
+// window. No-op until knirv_core.wasm is rebuilt with the
+// signing.verify_message_at_issue binding.
+func VerifyMessageAtIssue(message SignedMessage, expectedDomain, expectedPurpose, expectedChainID, expectedNonce string) error {
+	if err := requireLowS(message.Signature); err != nil {
+		return err
+	}
+	return call("signing.verify_message_at_issue", map[string]any{
+		"signed": message.wire(), "domain": expectedDomain, "purpose": expectedPurpose,
+		"chain_id": expectedChainID, "nonce": expectedNonce,
+	}, nil)
+}
+
 // VerifyMessagePayload verifies a domain-separated message while allowing the
 // envelope's unique nonce to be chosen by KNIRVCONTROLLER. Application-level
 // nonces remain part of expectedPayload and are checked byte-for-byte.

@@ -3,6 +3,7 @@ package signing
 import (
 	"bytes"
 	"encoding/base64"
+	"math/big"
 	"testing"
 	"time"
 )
@@ -76,5 +77,40 @@ func TestWireRoundTrip(t *testing.T) {
 	}
 	if !bytes.Equal(parsed.BodyBytes, tx.BodyBytes) || !bytes.Equal(parsed.Signatures[0], tx.Signatures[0]) {
 		t.Fatal("wire round trip changed transaction")
+	}
+}
+
+// TestVerifyMessageAtIssueRejectsHighS covers the U22 archival verify wrapper's
+// low-S pre-check (behaviour 5). It must reject a high-S (s > n/2) signature
+// before any core binding is reached, so it holds even though the shipped wasm
+// has not yet been rebuilt with signing.verify_message_at_issue. The positive
+// and expired-now cases are exercised by the TS suite once the wasm is rebuilt.
+func TestVerifyMessageAtIssueRejectsHighS(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+	envelope := MessageEnvelope{
+		Domain: "knirv.controller", Purpose: "cli-sign", ChainID: "knirv-testnet-1",
+		Nonce: "at-issue-lows", IssuedAtUnix: now.Unix(), ExpiresAtUnix: now.Add(5 * time.Minute).Unix(), Payload: []byte("approve"),
+	}
+	signed, err := SignMessage(testKey(), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Flip the signature to its high-S twin (s' = n - s) using the same group
+	// order the wrapper checks against.
+	if len(signed.Signature) == 64 {
+		s := new(big.Int).SetBytes(signed.Signature[32:])
+		order, _ := new(big.Int).SetString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16)
+		s.Sub(order, s)
+		hi := s.Bytes()
+		for len(hi) < 32 {
+			hi = append([]byte{0}, hi...)
+		}
+		highSig := make([]byte, 64)
+		copy(highSig[:32], signed.Signature[:32])
+		copy(highSig[32:], hi)
+		signed.Signature = highSig
+	}
+	if err := VerifyMessageAtIssue(signed, envelope.Domain, envelope.Purpose, envelope.ChainID, envelope.Nonce); err == nil {
+		t.Fatal("expected low-S rejection before the core binding is reached")
 	}
 }
