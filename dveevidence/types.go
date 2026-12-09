@@ -7,6 +7,16 @@ import (
 
 const SchemaVersion = "dve.bundle.v1"
 
+// EvidenceBundleValidity is the validity window of a signed DVE evidence
+// envelope (Q460 option a): expires_at = completed_at + this value.
+const EvidenceBundleValidity = 365 * 24 * time.Hour
+
+// EvidenceBundleExpiresAtUnix returns the envelope expiry for a bundle whose
+// completed_at is completedAt.
+func EvidenceBundleExpiresAtUnix(completedAt time.Time) int64 {
+	return completedAt.Add(EvidenceBundleValidity).Unix()
+}
+
 const (
 	AlgorithmEd25519 = "ed25519"
 )
@@ -14,8 +24,16 @@ const (
 type EventKind string
 
 const (
-	EventKindDecision EventKind = "decision"
-	EventKindError    EventKind = "error"
+	EventKindDecision         EventKind = "decision"
+	EventKindError            EventKind = "error"
+	EventKindValidationResult EventKind = "validation_result"
+	EventKindErrorStaged      EventKind = "error_staged"
+	EventKindReproducerTrace  EventKind = "reproducer_trace"
+	EventKindFailingTestDelta EventKind = "failing_test_delta"
+	EventKindLeaseIssued      EventKind = "lease_issued"
+	EventKindLeaseExtended    EventKind = "lease_extended"
+	EventKindLeaseExpired     EventKind = "lease_expired"
+	EventKindLeaseReleased    EventKind = "lease_released"
 )
 
 type ResourceKind string
