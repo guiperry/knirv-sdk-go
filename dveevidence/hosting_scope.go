@@ -2,6 +2,7 @@ package dveevidence
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"time"
 )
@@ -148,7 +149,11 @@ func VerifyHostAttestation(att SignedHostAttestation, stemID string, trusted Iss
 		return HostingEverythingElse
 	}
 	msg, err := HostAttestationSigningBytes(att.Body)
-	if err != nil || len(att.Signature) != ed25519.SignatureSize || !ed25519.Verify(pub, msg, att.Signature) {
+	if err != nil || len(att.Signature) != ed25519.SignatureSize {
+		return HostingEverythingElse
+	}
+	// The signature check runs in the SDK core (evidence.ed25519_verify), not in Go.
+	if valid, verr := verifyEd25519(pub, msg, base64.StdEncoding.EncodeToString(att.Signature)); verr != nil || !valid {
 		return HostingEverythingElse
 	}
 	b := att.Body
