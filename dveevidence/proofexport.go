@@ -257,11 +257,25 @@ func (s *Signer) SignProofExportClaim(claim ProofExportClaim) (*Signature, error
 	if err != nil {
 		return nil, err
 	}
-	sig := ed25519.Sign(s.priv, msg)
+	// The signing runs in the SDK core (evidence.ed25519_sign, RFC 8032 from the
+	// 32-byte seed). Ed25519 is deterministic, so the bytes match the former
+	// stdlib ed25519.Sign output for the same key and message.
+	var signed struct {
+		Signature string `json:"signature_base64"`
+	}
+	if err := evidence("evidence.ed25519_sign", map[string]any{
+		"seed_base64":    base64.StdEncoding.EncodeToString(s.priv.Seed()),
+		"message_base64": base64.StdEncoding.EncodeToString(msg),
+	}, &signed); err != nil {
+		return nil, &VerifyError{Code: "signer", Message: "sdk core ed25519 sign failed: " + err.Error()}
+	}
+	if signed.Signature == "" {
+		return nil, &VerifyError{Code: "signer", Message: "sdk core returned an empty signature"}
+	}
 	return &Signature{
 		KeyID:     s.KeyID,
 		Algorithm: AlgorithmEd25519,
-		Value:     base64.StdEncoding.EncodeToString(sig),
+		Value:     signed.Signature,
 	}, nil
 }
 

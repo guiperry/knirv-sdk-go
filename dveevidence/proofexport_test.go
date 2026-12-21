@@ -694,3 +694,52 @@ func TestGoldenAttestationDigest(t *testing.T) {
 		t.Fatalf("attestation digest = %q, want %q", got, goldenAttestationDigest)
 	}
 }
+
+// TestSignProofExportClaimCoreRoundTrip is T-705: the manifest signature is
+// produced by the SDK core (evidence.ed25519_sign). Ed25519 is deterministic, so
+// it must equal the stdlib ed25519.Sign output over the same claim bytes, and it
+// must verify through the core verification path (evidence.ed25519_verify).
+func TestSignProofExportClaimCoreRoundTrip(t *testing.T) {
+	s := testSigner(t)
+	claim := ProofExportClaim{
+		Schema:     ProofExportSchema,
+		ExportID:   "exp-core-sign",
+		StemID:     testStemID,
+		CortexID:   "cortex-1",
+		KeyID:      s.KeyID,
+		From:       testBase.Format(time.RFC3339),
+		To:         testBase.Add(24 * time.Hour).Format(time.RFC3339),
+		CreatedAt:  testBase.Add(48 * time.Hour).Format(time.RFC3339),
+		EntryCount: 1,
+		EntryRoot:  "sha256:" + strings.Repeat("07", 32),
+		FeedDigest: "sha256:" + strings.Repeat("08", 32),
+	}
+	msg, err := ProofExportSigningBytes(claim)
+	if err != nil {
+		t.Fatalf("ProofExportSigningBytes: %v", err)
+	}
+	sig, err := s.SignProofExportClaim(claim)
+	if err != nil {
+		t.Fatalf("SignProofExportClaim: %v", err)
+	}
+	if sig.KeyID != s.KeyID || sig.Algorithm != AlgorithmEd25519 {
+		t.Fatalf("signature header = (%q, %q), want (%q, %q)", sig.KeyID, sig.Algorithm, s.KeyID, AlgorithmEd25519)
+	}
+	want := base64.StdEncoding.EncodeToString(ed25519.Sign(s.priv, msg))
+	if sig.Value != want {
+		t.Fatalf("core signature = %q, stdlib ed25519.Sign over the same bytes = %q", sig.Value, want)
+	}
+	ok, err := verifyEd25519(s.pub, msg, sig.Value)
+	if err != nil || !ok {
+		t.Fatalf("core verify of manifest signature: ok=%v err=%v", ok, err)
+	}
+	tampered := claim
+	tampered.ExportID = "exp-forged"
+	tamperedMsg, err := ProofExportSigningBytes(tampered)
+	if err != nil {
+		t.Fatalf("ProofExportSigningBytes(tampered): %v", err)
+	}
+	if ok, err := verifyEd25519(s.pub, tamperedMsg, sig.Value); err == nil && ok {
+		t.Fatalf("manifest signature verified over a changed export_id")
+	}
+}
