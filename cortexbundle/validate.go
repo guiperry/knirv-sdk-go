@@ -63,7 +63,7 @@ func validateManifestShape(m Manifest) error {
 		if err := validateRecordBody(e.Body); err != nil {
 			return err
 		}
-		if err := validID("record_id", e.Body.RecordID); err != nil {
+		if err := validRecordID("record_id", e.Body.RecordID); err != nil {
 			return err
 		}
 		if err := validID("type", e.Body.Type); err != nil {
@@ -116,7 +116,7 @@ func validateRecordsShape(records []Record) (map[string][]byte, error) {
 	}
 	decoded := make(map[string][]byte, len(records))
 	for i, r := range records {
-		if err := validID("record_id", r.RecordID); err != nil {
+		if err := validRecordID("record_id", r.RecordID); err != nil {
 			return nil, err
 		}
 		if i > 0 && records[i-1].RecordID >= r.RecordID {

@@ -53,5 +53,5 @@ func validateRecordBody(b RecordBody) error {
 	case b.CreationTimeUnix <= 0:
 		return errf(CodeRecordBody, "creation_time_unix is required")
 	}
-	return nil
+	return validRecordID("record_id", b.RecordID)
 }

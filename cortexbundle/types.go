@@ -48,6 +48,9 @@ const (
 	// MaxIDLen caps record_id, type and schema_version.
 	MaxIDLen = 256
 
+	// MaxRecordIDLen caps a record_id at the T-287 store rule (idOK, 1..128).
+	MaxRecordIDLen = 128
+
 	// compressedPubKeyLen is the length of a compressed secp256k1 public key.
 	compressedPubKeyLen = 33
 
