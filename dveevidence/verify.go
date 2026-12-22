@@ -55,6 +55,7 @@ type ValidationReport struct {
 
 type VerifyOptions struct {
 	Resolver KeyResolver
+	Session  SessionResolver
 	Policy   *Policy
 	Evidence *Evidence
 	// MaxEvidenceAge rejects completed bundles older than this duration. A zero
@@ -107,7 +108,13 @@ func VerifyBundle(b *Bundle, opts VerifyOptions) (*ValidationReport, error) {
 	if b.Signature == nil {
 		addCheck("signature", false, "bundle is unsigned")
 	} else {
-		ok, err := VerifySignature(b, opts.Resolver)
+		var ok bool
+		var err error
+		if b.Signature.Algorithm == SessionEnvelopeAlgorithm {
+			ok, err = VerifySessionSignature(b, opts.Session)
+		} else {
+			ok, err = VerifySignature(b, opts.Resolver)
+		}
 		if err != nil {
 			addCheck("signature", false, err.Error())
 			report.Errors = append(report.Errors, err.Error())
