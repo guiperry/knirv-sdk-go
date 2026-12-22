@@ -155,13 +155,13 @@ type ResearcherCredential struct {
 }
 
 type SubmissionCommitment struct {
-	SchemaVersion      string `json:"schema_version"`
-	SubmissionID       string `json:"submission_id"`
+	SchemaVersion        string `json:"schema_version"`
+	SubmissionID         string `json:"submission_id"`
 	ResearcherCommitment string `json:"researcher_commitment"`
-	PoCHash            string `json:"poc_hash"`
-	ReportHash         string `json:"report_hash"`
-	ScopeHash          string `json:"scope_hash"`
-	DedupeFingerprint  string `json:"dedupe_fingerprint"`
-	RiskClassID         string `json:"risk_class_id"`
-	CreatedAt           string `json:"created_at"`
+	PoCHash              string `json:"poc_hash"`
+	ReportHash           string `json:"report_hash"`
+	ScopeHash            string `json:"scope_hash"`
+	DedupeFingerprint    string `json:"dedupe_fingerprint"`
+	RiskClassID          string `json:"risk_class_id"`
+	CreatedAt            string `json:"created_at"`
 }
