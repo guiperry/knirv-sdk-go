@@ -1,14 +1,16 @@
 package dveevidence
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 
 	"crypto/ed25519"
 )
+
+// Bundle signing moved to the SDK envelope (T-710, Q1-Q4 ruling 2026-12-22): see
+// SignEnvelope and VerifySessionSignature in session_envelope.go. The ed25519 Signer
+// is removed; nothing in this package creates a new ed25519 signature. The ed25519
+// verify path below is kept verify-only for existing bundles and manifests (Q2 a).
 
 type SigningClaim struct {
 	SchemaVersion      string `json:"schema_version"`
@@ -44,60 +46,16 @@ func SigningMessage(b *Bundle) ([]byte, error) {
 	return json.Marshal(ClaimFromBundle(b))
 }
 
-type Signer struct {
-	KeyID string
-	priv  ed25519.PrivateKey
-	pub   ed25519.PublicKey
-}
-
-func NewSigner(keyID string) (*Signer, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	return &Signer{KeyID: keyID, priv: priv, pub: pub}, nil
-}
-
-func SignerFromSeed(keyID string, seed []byte) (*Signer, error) {
-	if len(seed) != ed25519.SeedSize {
-		return nil, &VerifyError{Code: "signer", Message: "seed must be 32 bytes"}
-	}
-	priv := ed25519.NewKeyFromSeed(seed)
-	return &Signer{KeyID: keyID, priv: priv, pub: priv.Public().(ed25519.PublicKey)}, nil
-}
-
-func (s *Signer) Public() ed25519.PublicKey { return s.pub }
-
-func (s *Signer) PublicKeyID() string {
-	sum := sha256.Sum256(s.pub)
-	return "knirv-pub-" + hex.EncodeToString(sum[:8])
-}
-
-func (s *Signer) Sign(b *Bundle) error {
-	if s == nil {
-		return &VerifyError{Code: "signer", Message: "signer not configured"}
-	}
-	b.Signature = nil
-	msg, err := SigningMessage(b)
-	if err != nil {
-		return err
-	}
-	sig := ed25519.Sign(s.priv, msg)
-	b.Signature = &Signature{
-		KeyID:     s.KeyID,
-		Algorithm: AlgorithmEd25519,
-		Value:     base64.StdEncoding.EncodeToString(sig),
-	}
-	return nil
-}
-
 type KeyResolver func(keyID string) (ed25519.PublicKey, bool)
 
-// ResolverFromPublicKeys adapts a static public-key map to the verifier.
+// ResolverFromPublicKeys adapts a static public-key map to the legacy verifier.
+// Deprecated: legacy ed25519 verify only (Q2 a). New signatures use SessionResolver.
 func ResolverFromPublicKeys(keys map[string]ed25519.PublicKey) KeyResolver {
 	return func(keyID string) (ed25519.PublicKey, bool) { pub, ok := keys[keyID]; return pub, ok }
 }
 
+// VerifySignature checks a legacy ed25519 bundle signature. Verify only.
+// Deprecated: kept for existing bundles (Q2 a); new bundles use VerifySessionSignature.
 func VerifySignature(b *Bundle, resolver KeyResolver) (bool, error) {
 	if b == nil || b.Signature == nil {
 		return false, nil
@@ -122,6 +80,7 @@ func VerifySignature(b *Bundle, resolver KeyResolver) (bool, error) {
 // verifyEd25519 checks an Ed25519 signature in the SDK core (evidence.ed25519_verify),
 // which owns the key and signature checks. A refusal carries the core's code and
 // message; the code is kept in the message so each failure class stays visible.
+// Verify only: nothing in this package signs with ed25519 any more.
 func verifyEd25519(pub ed25519.PublicKey, msg []byte, signatureB64 string) (bool, error) {
 	var verdict struct {
 		Valid   bool   `json:"valid"`

@@ -1,12 +1,19 @@
 package dveevidence
 
 import (
-	"crypto/ed25519"
+	"context"
 	"testing"
+	"time"
+
+	knirvsigning "github.com/guiperry/knirv-sdk-go/signing"
 )
 
 func TestEventBundleRootIsCoveredByBundleSignature(t *testing.T) {
-	signer, err := NewSigner("event-root-key")
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = 9
+	}
+	signer, err := knirvsigning.NewLocalSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -14,12 +21,12 @@ func TestEventBundleRootIsCoveredByBundleSignature(t *testing.T) {
 		SchemaVersion: SchemaVersion, SessionID: "session", DVEID: "dve", UserID: "user", ProjectID: "project",
 		WorkspaceBaseHash: "sha256:base", WorkspaceFinalHash: "sha256:final", EventBundleRoot: "sha256:event",
 	}
-	if err := signer.Sign(bundle); err != nil {
+	if err := SignEnvelope(context.Background(), signer, "event-root-key", sessionTestChain, bundle, time.Unix(1_800_000_000, 0)); err != nil {
 		t.Fatal(err)
 	}
 	bundle.EventBundleRoot = "sha256:tampered"
-	resolver := ResolverFromPublicKeys(map[string]ed25519.PublicKey{"event-root-key": signer.Public()})
-	if ok, _ := VerifySignature(bundle, resolver); ok {
+	resolver := ResolverFromSessionKeys(map[string]SessionKey{"event-root-key": {Address: signer.Address(), ChainID: sessionTestChain}})
+	if ok, _ := VerifySessionSignature(bundle, resolver); ok {
 		t.Fatal("signature accepted a tampered event_bundle_root")
 	}
 }
@@ -38,4 +45,3 @@ func TestConfiguredSignatureWithoutResolvableKeyIsRejected(t *testing.T) {
 		t.Fatalf("report = %+v", report)
 	}
 }
-

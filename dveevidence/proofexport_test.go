@@ -2,6 +2,7 @@ package dveevidence
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -19,27 +20,30 @@ const (
 	testKeyID  = "stem-self-key"
 )
 
-func seedSigner(t *testing.T, keyID string, b byte) *Signer {
+// seedSigner returns an SDK local secp256k1 session signer whose key is b repeated 32
+// times (T-710: the Stem signs through the SDK envelope, not ed25519). keyID is kept
+// for call-site symmetry; the registry entry is built from the signer's address.
+func seedSigner(t *testing.T, keyID string, b byte) knirvsigning.RemoteSigner {
 	t.Helper()
-	seed := make([]byte, ed25519.SeedSize)
-	for i := range seed {
-		seed[i] = b
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = b
 	}
-	s, err := SignerFromSeed(keyID, seed)
+	s, err := knirvsigning.NewLocalSigner(key)
 	if err != nil {
-		t.Fatalf("SignerFromSeed: %v", err)
+		t.Fatalf("NewLocalSigner(%s): %v", keyID, err)
 	}
 	return s
 }
 
-func testSigner(t *testing.T) *Signer {
+func testSigner(t *testing.T) knirvsigning.RemoteSigner {
 	t.Helper()
 	return seedSigner(t, testKeyID, 7)
 }
 
 // testRecord builds one completed, signed session record with a hash-chained
 // event log (via the SDK core) and an artifact Merkle root.
-func testRecord(t *testing.T, s *Signer, sessionID string, completed time.Time) SessionRecord {
+func testRecord(t *testing.T, s knirvsigning.RemoteSigner, sessionID string, completed time.Time) SessionRecord {
 	t.Helper()
 	events, root, err := BuildEventLog([]Event{
 		{Index: 0, Timestamp: completed.Add(-2 * time.Minute).Format(time.RFC3339), Type: "decision", Payload: json.RawMessage(`{"tool":"go test"}`)},
@@ -64,22 +68,24 @@ func testRecord(t *testing.T, s *Signer, sessionID string, completed time.Time) 
 		EventLogRoot:       root,
 		ArtifactMerkleRoot: MerkleRoot(hashes),
 	}
-	if err := s.Sign(&b); err != nil {
-		t.Fatalf("Sign: %v", err)
+	if err := SignEnvelope(context.Background(), s, testKeyID, sessionTestChain, &b, completed); err != nil {
+		t.Fatalf("SignEnvelope: %v", err)
 	}
 	return SessionRecord{Bundle: b, Evidence: &Evidence{Events: events, ArtifactHashes: hashes}}
 }
 
-func testExportRequest(t *testing.T, s *Signer, records []SessionRecord) ExportRequest {
+func testExportRequest(t *testing.T, s knirvsigning.RemoteSigner, records []SessionRecord) ExportRequest {
 	t.Helper()
 	return ExportRequest{
-		Signer:    s,
-		StemID:    testStemID,
-		Records:   records,
-		From:      testBase,
-		To:        testBase.Add(24 * time.Hour),
-		ExportID:  "exp-1",
-		CreatedAt: testBase.Add(48 * time.Hour),
+		Signer:        s,
+		SignerKeyID:   testKeyID,
+		SignerChainID: sessionTestChain,
+		StemID:        testStemID,
+		Records:       records,
+		From:          testBase,
+		To:            testBase.Add(24 * time.Hour),
+		ExportID:      "exp-1",
+		CreatedAt:     testBase.Add(48 * time.Hour),
 	}
 }
 
@@ -695,18 +701,17 @@ func TestGoldenAttestationDigest(t *testing.T) {
 	}
 }
 
-// TestSignProofExportClaimCoreRoundTrip is T-705: the manifest signature is
-// produced by the SDK core (evidence.ed25519_sign). Ed25519 is deterministic, so
-// it must equal the stdlib ed25519.Sign output over the same claim bytes, and it
-// must verify through the core verification path (evidence.ed25519_verify).
-func TestSignProofExportClaimCoreRoundTrip(t *testing.T) {
+// TestSignProofExportClaimEnvelopeRoundTrip (T-710, Q3 a): the manifest signature is
+// an SDK envelope over the dedicated claim bytes. It verifies for the signer's
+// address and chain, and fails over a changed export_id.
+func TestSignProofExportClaimEnvelopeRoundTrip(t *testing.T) {
 	s := testSigner(t)
 	claim := ProofExportClaim{
 		Schema:     ProofExportSchema,
-		ExportID:   "exp-core-sign",
+		ExportID:   "exp-envelope-sign",
 		StemID:     testStemID,
 		CortexID:   "cortex-1",
-		KeyID:      s.KeyID,
+		KeyID:      testKeyID,
 		From:       testBase.Format(time.RFC3339),
 		To:         testBase.Add(24 * time.Hour).Format(time.RFC3339),
 		CreatedAt:  testBase.Add(48 * time.Hour).Format(time.RFC3339),
@@ -718,20 +723,15 @@ func TestSignProofExportClaimCoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProofExportSigningBytes: %v", err)
 	}
-	sig, err := s.SignProofExportClaim(claim)
+	sig, err := SignProofExportClaim(s, testKeyID, sessionTestChain, claim, testBase.Add(48*time.Hour))
 	if err != nil {
 		t.Fatalf("SignProofExportClaim: %v", err)
 	}
-	if sig.KeyID != s.KeyID || sig.Algorithm != AlgorithmEd25519 {
-		t.Fatalf("signature header = (%q, %q), want (%q, %q)", sig.KeyID, sig.Algorithm, s.KeyID, AlgorithmEd25519)
+	if sig.KeyID != testKeyID || sig.Algorithm != SessionEnvelopeAlgorithm {
+		t.Fatalf("signature header = (%q, %q), want (%q, %q)", sig.KeyID, sig.Algorithm, testKeyID, SessionEnvelopeAlgorithm)
 	}
-	want := base64.StdEncoding.EncodeToString(ed25519.Sign(s.priv, msg))
-	if sig.Value != want {
-		t.Fatalf("core signature = %q, stdlib ed25519.Sign over the same bytes = %q", sig.Value, want)
-	}
-	ok, err := verifyEd25519(s.pub, msg, sig.Value)
-	if err != nil || !ok {
-		t.Fatalf("core verify of manifest signature: ok=%v err=%v", ok, err)
+	if err := VerifyPayloadEnvelope(sig.Value, s.Address(), sessionTestChain, knirvsigning.PurposeDveEvidenceBundle, msg); err != nil {
+		t.Fatalf("verify of manifest signature: %v", err)
 	}
 	tampered := claim
 	tampered.ExportID = "exp-forged"
@@ -739,7 +739,7 @@ func TestSignProofExportClaimCoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProofExportSigningBytes(tampered): %v", err)
 	}
-	if ok, err := verifyEd25519(s.pub, tamperedMsg, sig.Value); err == nil && ok {
+	if err := VerifyPayloadEnvelope(sig.Value, s.Address(), sessionTestChain, knirvsigning.PurposeDveEvidenceBundle, tamperedMsg); err == nil {
 		t.Fatalf("manifest signature verified over a changed export_id")
 	}
 }

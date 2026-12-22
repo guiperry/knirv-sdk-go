@@ -1,10 +1,13 @@
 package dveevidence
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"time"
+
+	knirvsigning "github.com/guiperry/knirv-sdk-go/signing"
 )
 
 // Hosting scope (S5-1a, owner answer Q502). WORKING NAMES: HostingTier, ProofScope and
@@ -109,11 +112,15 @@ type HostAttestationBody struct {
 	Nonce         string      `json:"nonce"`
 }
 
-// SignedHostAttestation is the body plus the issuer's Ed25519 signature over
+// SignedHostAttestation is the body plus the issuer's signature over
 // HostAttestationSigningBytes(Body) and the id of the issuer key that made it.
+// Algorithm selects the signature scheme (T-710): SessionEnvelopeAlgorithm for the
+// SDK envelope (Signature holds the envelope JSON), or empty / AlgorithmEd25519 for
+// a legacy ed25519 attestation (Signature holds the 64 raw bytes, verify only).
 type SignedHostAttestation struct {
 	Body      HostAttestationBody `json:"body"`
 	KeyID     string              `json:"key_id"`
+	Algorithm string              `json:"algorithm,omitempty"`
 	Signature []byte              `json:"signature"`
 }
 
@@ -141,6 +148,11 @@ func HostAttestationSigningBytes(b HostAttestationBody) ([]byte, error) {
 // It does no I/O and reads no clock: now is the caller's. A Stem's own claim is not an
 // input: the function takes no tier string from the Stem or its bundle.
 func VerifyHostAttestation(att SignedHostAttestation, stemID string, trusted IssuerResolver, now time.Time) HostingTier {
+	// Legacy ed25519 attestations only (Q2 a, verify only). An envelope attestation is
+	// refused here and goes through VerifyHostAttestationSession.
+	if att.Algorithm != "" && att.Algorithm != AlgorithmEd25519 {
+		return HostingEverythingElse
+	}
 	if trusted == nil || att.KeyID == "" || stemID == "" {
 		return HostingEverythingElse
 	}
@@ -156,7 +168,58 @@ func VerifyHostAttestation(att SignedHostAttestation, stemID string, trusted Iss
 	if valid, verr := verifyEd25519(pub, msg, base64.StdEncoding.EncodeToString(att.Signature)); verr != nil || !valid {
 		return HostingEverythingElse
 	}
-	b := att.Body
+	return hostAttestationBodyTier(att.Body, stemID, now)
+}
+
+// VerifyHostAttestationSession is VerifyHostAttestation for an SDK-envelope attestation
+// (T-710, Q3/Q4 a). It returns HostingKnirvHosted ONLY when the attestation names
+// SessionEnvelopeAlgorithm, KeyID resolves in sessions to a registered session key,
+// the envelope verifies over HostAttestationSigningBytes(Body) for that address and
+// chain, and the body passes the same checks as VerifyHostAttestation. Fail closed.
+func VerifyHostAttestationSession(att SignedHostAttestation, stemID string, sessions SessionResolver, now time.Time) HostingTier {
+	if sessions == nil || att.KeyID == "" || stemID == "" || att.Algorithm != SessionEnvelopeAlgorithm {
+		return HostingEverythingElse
+	}
+	key, ok := sessions(att.KeyID)
+	if !ok || len(att.Signature) == 0 {
+		return HostingEverythingElse
+	}
+	msg, err := HostAttestationSigningBytes(att.Body)
+	if err != nil {
+		return HostingEverythingElse
+	}
+	value := base64.StdEncoding.EncodeToString(att.Signature)
+	if err := VerifyPayloadEnvelope(value, key.Address, key.ChainID, knirvsigning.PurposeDveEvidenceBundle, msg); err != nil {
+		return HostingEverythingElse
+	}
+	return hostAttestationBodyTier(att.Body, stemID, now)
+}
+
+// SignHostAttestation issues an envelope attestation (T-710) for body through the
+// issuer's SDK session signer (a knirvsigning.RemoteSigner, D6a). The signature is the
+// SDK envelope over HostAttestationSigningBytes(body), valid from now.
+func SignHostAttestation(ctx context.Context, signer knirvsigning.RemoteSigner, keyID, chainID string, body HostAttestationBody, now time.Time) (SignedHostAttestation, error) {
+	if keyID == "" {
+		return SignedHostAttestation{}, &VerifyError{Code: "signer", Message: "issuer key id is required"}
+	}
+	msg, err := HostAttestationSigningBytes(body)
+	if err != nil {
+		return SignedHostAttestation{}, err
+	}
+	value, err := SignPayloadEnvelope(ctx, signer, knirvsigning.PurposeDveEvidenceBundle, chainID, msg, now)
+	if err != nil {
+		return SignedHostAttestation{}, err
+	}
+	wire, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return SignedHostAttestation{}, err
+	}
+	return SignedHostAttestation{Body: body, KeyID: keyID, Algorithm: SessionEnvelopeAlgorithm, Signature: wire}, nil
+}
+
+// hostAttestationBodyTier holds the body checks shared by both verifiers: schema,
+// required fields, tier exactly knirv_hosted, stem match and the validity window.
+func hostAttestationBodyTier(b HostAttestationBody, stemID string, now time.Time) HostingTier {
 	if b.Schema != HostAttestationSchema || b.HostID == "" || b.Nonce == "" || b.StemID == "" || b.StemID != stemID || b.Tier != HostingKnirvHosted {
 		return HostingEverythingElse
 	}
@@ -185,6 +248,25 @@ func ScopeFor(tier HostingTier, signerKeyID string, trusted IssuerResolver) Proo
 	}
 	pub, ok := trusted(signerKeyID)
 	if !ok || len(pub) != ed25519.PublicKeySize {
+		return ScopeSelfAttested
+	}
+	return ScopeKnirvBacked
+}
+
+// ScopeForSession is ScopeFor for the SDK-envelope issuer set (T-710). It returns
+// ScopeKnirvBacked only when the tier is HostingKnirvHosted AND signerKeyID resolves
+// in sessions to a registered session key with a non-empty address and chain. Every
+// other case is ScopeSelfAttested (fail closed). The tier must still be the result of
+// VerifyHostAttestationSession.
+func ScopeForSession(tier HostingTier, signerKeyID string, sessions SessionResolver) ProofScope {
+	if ParseHostingTier(string(tier)) != HostingKnirvHosted {
+		return ScopeSelfAttested
+	}
+	if signerKeyID == "" || sessions == nil {
+		return ScopeSelfAttested
+	}
+	key, ok := sessions(signerKeyID)
+	if !ok || key.Address == "" || key.ChainID == "" {
 		return ScopeSelfAttested
 	}
 	return ScopeKnirvBacked

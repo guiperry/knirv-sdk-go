@@ -19,8 +19,7 @@ package dveevidence
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"encoding/base64"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -125,11 +124,15 @@ type FeedEntry struct {
 	Signed         knirvsigning.SignedMessage `json:"signed"`
 }
 
-// ExportRequest is one ExportRange call. Only Signer, StemID, Records, From,
-// To and ExportID are required; CreatedAt defaults to the wall clock read once,
-// and Feed, CortexID and HostAttestation embed the optional sections.
+// ExportRequest is one ExportRange call. Only Signer, SignerKeyID, SignerChainID,
+// StemID, Records, From, To and ExportID are required; CreatedAt defaults to the
+// wall clock read once, and Feed, CortexID and HostAttestation embed the optional
+// sections. Signer is the Stem's SDK session signer (a knirvsigning.RemoteSigner,
+// D6a): no raw private key is held here.
 type ExportRequest struct {
-	Signer          *Signer
+	Signer          knirvsigning.RemoteSigner
+	SignerKeyID     string
+	SignerChainID   string
 	StemID          string
 	Records         []SessionRecord
 	From            time.Time
@@ -246,36 +249,33 @@ func ProofExportSigningBytes(claim ProofExportClaim) ([]byte, error) {
 	return append([]byte(ProofExportSchema+"\x00"), raw...), nil
 }
 
-// SignProofExportClaim signs the manifest claim with the Stem's DVE key: the
-// same ed25519 key, Signature type and core verification path as the session
-// bundles, over the dedicated claim bytes (never a borrowed Bundle claim).
-func (s *Signer) SignProofExportClaim(claim ProofExportClaim) (*Signature, error) {
-	if s == nil {
+// SignProofExportClaim signs the manifest claim with the Stem's session key through
+// the SDK envelope (T-710, Q3 a), the same signature type and verification path as
+// the session bundles, over the dedicated claim bytes (never a borrowed Bundle
+// claim). The signer is a knirvsigning.RemoteSigner; the envelope's validity window
+// starts at now.
+func SignProofExportClaim(signer knirvsigning.RemoteSigner, keyID, chainID string, claim ProofExportClaim, now time.Time) (*Signature, error) {
+	if signer == nil {
 		return nil, &VerifyError{Code: "signer", Message: "signer not configured"}
+	}
+	if keyID == "" || chainID == "" {
+		return nil, &VerifyError{Code: "signer", Message: "session key id and chain id are required"}
 	}
 	msg, err := ProofExportSigningBytes(claim)
 	if err != nil {
 		return nil, err
 	}
-	// The signing runs in the SDK core (evidence.ed25519_sign, RFC 8032 from the
-	// 32-byte seed). Ed25519 is deterministic, so the bytes match the former
-	// stdlib ed25519.Sign output for the same key and message.
-	var signed struct {
-		Signature string `json:"signature_base64"`
-	}
-	if err := evidence("evidence.ed25519_sign", map[string]any{
-		"seed_base64":    base64.StdEncoding.EncodeToString(s.priv.Seed()),
-		"message_base64": base64.StdEncoding.EncodeToString(msg),
-	}, &signed); err != nil {
-		return nil, &VerifyError{Code: "signer", Message: "sdk core ed25519 sign failed: " + err.Error()}
-	}
-	if signed.Signature == "" {
-		return nil, &VerifyError{Code: "signer", Message: "sdk core returned an empty signature"}
+	// The nonce is derived from the signed claim bytes, not drawn at random: the
+	// same claim must give the same manifest bytes (B11, TestExportIsDeterministic).
+	// Distinct claims get distinct nonces, since the claim includes the export id.
+	value, err := signPayloadEnvelopeNonce(context.Background(), signer, knirvsigning.PurposeDveEvidenceBundle, chainID, sha256Hex(msg), msg, now)
+	if err != nil {
+		return nil, &VerifyError{Code: "signer", Message: "session envelope sign failed: " + err.Error()}
 	}
 	return &Signature{
-		KeyID:     s.KeyID,
-		Algorithm: AlgorithmEd25519,
-		Value:     signed.Signature,
+		KeyID:     keyID,
+		Algorithm: SessionEnvelopeAlgorithm,
+		Value:     value,
 	}, nil
 }
 
@@ -298,8 +298,11 @@ func ExportRange(req ExportRequest) (*ProofExport, error) {
 	if req.StemID == "" {
 		return nil, &VerifyError{Code: "export", Message: "stem id is required"}
 	}
-	if req.Signer.KeyID == "" {
+	if req.SignerKeyID == "" {
 		return nil, &VerifyError{Code: "export", Message: "signer key id is required"}
+	}
+	if req.SignerChainID == "" {
+		return nil, &VerifyError{Code: "export", Message: "signer chain id is required"}
 	}
 	if err := validExportID(req.ExportID); err != nil {
 		return nil, err
@@ -322,14 +325,17 @@ func ExportRange(req ExportRequest) (*ProofExport, error) {
 		ExportID:  req.ExportID,
 		StemID:    req.StemID,
 		CortexID:  req.CortexID,
-		KeyID:     req.Signer.KeyID,
+		KeyID:     req.SignerKeyID,
 		From:      req.From.UTC().Format(time.RFC3339),
 		To:        req.To.UTC().Format(time.RFC3339),
 		CreatedAt: createdAt.UTC().Format(time.RFC3339),
 	}
-	// The export is refused for anything the verifier would reject, so the
-	// Stem key's public half is the only resolver needed here.
-	resolver := ResolverFromPublicKeys(map[string]ed25519.PublicKey{req.Signer.KeyID: req.Signer.Public()})
+	// The export is refused for anything the verifier would reject, so the Stem
+	// session key's registered address and chain are the only resolver needed. A
+	// record signed by a legacy ed25519 key is unverified here and is refused.
+	resolver := ResolverFromSessionKeys(map[string]SessionKey{
+		req.SignerKeyID: {Address: req.Signer.Address(), ChainID: req.SignerChainID},
+	})
 	seenSession := make(map[string]bool)
 	seenDigest := make(map[string]bool)
 	for i, rec := range req.Records {
@@ -343,8 +349,8 @@ func ExportRange(req ExportRequest) (*ProofExport, error) {
 		if rec.Bundle.Signature == nil {
 			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d is unsigned", i)}
 		}
-		if rec.Bundle.Signature.KeyID != req.Signer.KeyID {
-			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d is signed by %q, not the Stem key %q", i, rec.Bundle.Signature.KeyID, req.Signer.KeyID)}
+		if rec.Bundle.Signature.KeyID != req.SignerKeyID {
+			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d is signed by %q, not the Stem key %q", i, rec.Bundle.Signature.KeyID, req.SignerKeyID)}
 		}
 		if rec.Bundle.DVEID != req.StemID {
 			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d DVEID %q is not bound to the Stem %q", i, rec.Bundle.DVEID, req.StemID)}
@@ -356,7 +362,7 @@ func ExportRange(req ExportRequest) (*ProofExport, error) {
 		if hasArtifacts && len(rec.Evidence.ArtifactHashes) == 0 {
 			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d has artifacts but no artifact evidence", i)}
 		}
-		report, err := VerifyBundle(&rec.Bundle, VerifyOptions{Resolver: resolver, Evidence: rec.Evidence})
+		report, err := VerifyBundle(&rec.Bundle, VerifyOptions{Session: resolver, Evidence: rec.Evidence})
 		if err != nil {
 			return nil, &VerifyError{Code: "export", Message: fmt.Sprintf("record %d failed verification: %v", i, err)}
 		}
@@ -426,7 +432,7 @@ func ExportRange(req ExportRequest) (*ProofExport, error) {
 		x.AttestationDigest = digest
 	}
 	claim := ClaimFor(x)
-	sig, err := req.Signer.SignProofExportClaim(claim)
+	sig, err := SignProofExportClaim(req.Signer, req.SignerKeyID, req.SignerChainID, claim, createdAt)
 	if err != nil {
 		return nil, err
 	}
