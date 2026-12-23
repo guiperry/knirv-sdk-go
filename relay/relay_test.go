@@ -77,7 +77,10 @@ func capture(t *testing.T) (addr string, line <-chan string) {
 func dialCapture(t *testing.T, held *[]string) (string, net.Conn) {
 	t.Helper()
 	addr, ch := capture(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Dial does the holder-key, ticket and holder-proof work through the WASM core inside
+	// this context. Under a loaded parallel run that takes several seconds, so the budget
+	// is generous: the test checks the first line's shape, not the dial's latency.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	c, err := Dial(ctx, addr, "dev-1", tIssue(t, held), WithChainID(tChain))
 	if err != nil {
