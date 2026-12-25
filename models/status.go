@@ -91,8 +91,26 @@ type RoutingEvent struct {
 	Fallbacks []string `json:"fallbacks,omitempty"` // models tried first and passed over
 	Reason    string   `json:"reason,omitempty"`
 	Notes     []string `json:"notes,omitempty"`
-	LatencyMs float64  `json:"latency_ms"`
-	Error     string   `json:"error,omitempty"`
+	// Verify is set only for a Verify decision. It holds counts, names and the gate, never
+	// claim, prompt or evidence text.
+	Verify    *RouteVerify `json:"verify,omitempty"`
+	LatencyMs float64      `json:"latency_ms"`
+	Error     string       `json:"error,omitempty"`
+}
+
+// RouteVerify is the verify trace of one Verify decision, as the status document shows it.
+type RouteVerify struct {
+	Mode         string  `json:"mode"`
+	Delivery     string  `json:"delivery,omitempty"`
+	HitRate      float64 `json:"hit_rate"`
+	FlashUsed    bool    `json:"flash_used"`
+	Gate         string  `json:"gate"`
+	GateLevel    int     `json:"gate_level"`
+	Claims       int     `json:"claims"`
+	Degraded     bool    `json:"degraded,omitempty"`
+	Pending      bool    `json:"pending,omitempty"`
+	IndexVersion string  `json:"index_version,omitempty"`
+	Judge        string  `json:"judge,omitempty"`
 }
 
 // RouteStats are one model's counters since the backend started.
