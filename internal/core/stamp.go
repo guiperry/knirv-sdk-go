@@ -4,7 +4,7 @@ package core
 
 const (
 	// Version is the core/Cargo.toml version this package is pinned to.
-	Version = "0.2.4"
+	Version = "0.2.5"
 	// Digest is the SHA-256 of that version's knirv_core.wasm.
-	Digest = "900ebc2ae404cd773efa693091fb50cab32e5a187fba0d54698f29a42c8d37c7"
+	Digest = "73964bd6e5d263fd1e07cedbf1968bbaec079861f35902179778c48d891c1cce"
 )
