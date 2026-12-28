@@ -97,6 +97,18 @@ func TestKeyAgreementMatchesVector(t *testing.T) {
 	}
 }
 
+func TestKeypairMatchesVector(t *testing.T) {
+	ctx, ex := context.Background(), knirv.NewClient()
+	v := byName(t, loadFile(t), "keypair")
+	pub, err := relaye2e.Keypair(ctx, ex, h(t, v, "private_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pub, h(t, v, "public_key")) {
+		t.Fatal("keypair public key mismatch")
+	}
+}
+
 func TestDeriveAndSealOpenMatchVectors(t *testing.T) {
 	ctx, ex := context.Background(), knirv.NewClient()
 	f := loadFile(t)
