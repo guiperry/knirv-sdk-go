@@ -18,6 +18,7 @@ type Executor interface {
 
 // Binding operation names (core/src/bindings/ops.rs).
 const (
+	opKeypair      = "relay_e2e.keypair"
 	opSharedSecret = "relay_e2e.shared_secret"
 	opDeriveKeys   = "relay_e2e.derive_keys"
 	opSeal         = "relay_e2e.seal"
@@ -43,6 +44,18 @@ func decodeHex(field, s string) ([]byte, error) {
 		return nil, fmt.Errorf("relay e2e: %s is not hex: %w", field, err)
 	}
 	return b, nil
+}
+
+// Keypair returns the X25519 public key for a 32-byte private key. The caller supplies privateKey from its
+// own CSPRNG; the core derives the public key and never generates randomness.
+func Keypair(ctx context.Context, ex Executor, privateKey []byte) ([]byte, error) {
+	var out struct {
+		PublicKey string `json:"public_key"`
+	}
+	if err := call(ctx, ex, opKeypair, map[string]any{"private_key": hex.EncodeToString(privateKey)}, &out); err != nil {
+		return nil, err
+	}
+	return decodeHex("public_key", out.PublicKey)
 }
 
 // SharedSecret is the X25519 shared secret of my private key and the peer's public key.
