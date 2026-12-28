@@ -134,10 +134,14 @@ func resetForTest() {
 	memMu.Unlock()
 }
 
+// expectedDigest is the digest a core must match. It is Digest in every
+// build; only the package's _test.go files may change it (seam_test.go).
+var expectedDigest = Digest
+
 func verify(b []byte) error {
 	sum := sha256.Sum256(b)
-	if got := hex.EncodeToString(sum[:]); got != Digest {
-		return fmt.Errorf("%w: got %s, want %s", ErrDigest, got, Digest)
+	if got := hex.EncodeToString(sum[:]); got != expectedDigest {
+		return fmt.Errorf("%w: got %s, want %s", ErrDigest, got, expectedDigest)
 	}
 	return nil
 }
